@@ -35,6 +35,11 @@ class LiveInferenceTests(SimpleTestCase):
             detect_live_frame(self.frame, AnalyzerConfiguration(include_road_damage=True), 30)
         self.assertEqual(self.model.predict.call_args.kwargs["classes"], [0, 1])
 
+    def test_live_detection_honors_configured_resolution(self):
+        with patch("console.live_detection._active_model", return_value=self.model):
+            detect_live_frame(self.frame, AnalyzerConfiguration(input_resolution=960), 30)
+        self.assertEqual(self.model.predict.call_args.kwargs["imgsz"], 960)
+
     def test_unsupported_model_releases_inference_lock(self):
         with patch("console.live_detection._active_model", return_value=self.model):
             self.model.names = {0: "garbage"}

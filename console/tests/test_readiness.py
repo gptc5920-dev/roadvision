@@ -99,6 +99,22 @@ class ReadinessTests(TestCase):
             PotholeAnnotation.objects.create(image=image, center_x=0.5, center_y=0.5, width=0.2, height=0.2)
         self.assertFalse(dataset_readiness()["ready"])
 
+    def test_readiness_limits_invalid_images_and_deduplicates_annotations(self):
+        images = []
+        for index in range(12):
+            image = DatasetImage.objects.create(
+                image=f"test/invalid-{index}.jpg", original_filename=f"invalid-{index}.jpg",
+                file_hash=f"{index + 100:064x}", status=DatasetImageStatus.APPROVED,
+            )
+            images.append(image)
+            for _ in range(2):
+                PotholeAnnotation.objects.create(
+                    image=image, center_x=0.5, center_y=0.5, width=0.2, height=0.2,
+                )
+        errors = dataset_readiness()["errors"]
+        error = next(error for error in errors if error.startswith("Approved positive images"))
+        self.assertEqual(error.split(": ", 1)[1].split(", "), [image.dataset_id for image in reversed(images[-10:])])
+
     @override_settings(MODEL_MIN_MAP50=0.5, MODEL_REQUIRE_LOCAL_EVALUATION=False)
     def test_model_requires_artifact_hash_and_metric(self):
         with tempfile.TemporaryDirectory() as temp_directory:

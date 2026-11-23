@@ -6,7 +6,7 @@ from pathlib import Path
 from django.conf import settings
 from django.db.models import Count, Q
 
-from .models import DatasetImage, DatasetImageStatus, DatasetSplit, TrainingSession
+from .models import DatasetImage, DatasetImageStatus, DatasetSplit, PotholeAnnotation, TrainingSession
 from .storage_paths import resolve_model_artifact
 
 
@@ -32,7 +32,6 @@ def dataset_readiness():
         is_archived=False,
         status=DatasetImageStatus.APPROVED,
     )
-    positives = approved.annotate(annotation_count=Count("annotations")).filter(annotation_count__gt=0)
     split_counts = approved.aggregate(
         **{
             f"images_{split}": Count("id", filter=Q(split=split), distinct=True)
@@ -64,22 +63,38 @@ def dataset_readiness():
         for split in DatasetSplit.values
         if positive_counts[split] == 0
     )
-    invalid_mask_images = [
-        image.dataset_id
-        for image in positives.prefetch_related("annotations")
-        if any(len(annotation.segmentation_points or []) < 3 for annotation in image.annotations.all())
-    ]
+    # Only the first ten invalid images are displayed. Stream the two fields
+    # needed for this check instead of materializing the entire dataset.
+    invalid_mask_images = []
+    invalid_ids = set()
+    annotations = (
+        PotholeAnnotation.objects.filter(image__in=approved)
+        .order_by("-image__uploaded_at", "-image_id", "id")
+        .values_list("image__dataset_id", "segmentation_points")
+        .iterator(chunk_size=256)
+    )
+    for dataset_id, points in annotations:
+        if dataset_id not in invalid_ids and len(points or []) < 3:
+            invalid_ids.add(dataset_id)
+            invalid_mask_images.append(dataset_id)
+            if len(invalid_mask_images) == 10:
+                break
     if invalid_mask_images:
         errors.append(
-            "Approved positive images contain box-only annotations: " + ", ".join(invalid_mask_images[:10])
+            "Approved positive images contain box-only annotations: " + ", ".join(invalid_mask_images)
         )
-    grouped_splits = {}
-    for source_group, split in approved.exclude(source_group="").values_list("source_group", "split"):
-        grouped_splits.setdefault(source_group, set()).add(split)
-    leaking_groups = sorted(group for group, splits in grouped_splits.items() if len(splits) > 1)
+    leaking_groups = list(
+        approved.exclude(source_group="")
+        .order_by()
+        .values("source_group")
+        .annotate(split_count=Count("split", distinct=True))
+        .filter(split_count__gt=1)
+        .order_by("source_group")
+        .values_list("source_group", flat=True)[:10]
+    )
     if leaking_groups:
         errors.append(
-            "Source groups span multiple splits: " + ", ".join(leaking_groups[:10])
+            "Source groups span multiple splits: " + ", ".join(leaking_groups)
         )
     return {
         "ready": not errors,

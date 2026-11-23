@@ -6,6 +6,7 @@ permissions, validation, persistence, media, and long-running analysis jobs.
 """
 
 import json
+from datetime import timedelta
 from functools import wraps
 from urllib.parse import urlsplit, parse_qs, urlencode
 
@@ -18,6 +19,7 @@ from django.http import Http404, JsonResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
@@ -195,6 +197,7 @@ def _device(device):
 
 
 def _track(track):
+    from .engineering_report import track_engineering_insight
     polygon = track.best_segmentation_points or []
     session = track.analysis.model_session
     mask_source = (
@@ -218,6 +221,9 @@ def _track(track):
         "estimatedWidthM": _number(track.estimated_width_m, None),
         "estimatedAreaSqm": _number(track.estimated_surface_area_sqm, None),
         "measuredDepthMm": _number(track.measured_depth_mm, None),
+        "fieldLengthM": _number(track.field_length_m, None),
+        "fieldWidthM": _number(track.field_width_m, None),
+        "fieldAreaSqm": _number(track.field_area_sqm, None),
         "latitude": _number(track.latitude, None),
         "longitude": _number(track.longitude, None),
         "roadSection": track.road_section,
@@ -227,6 +233,7 @@ def _track(track):
         "snapshotFrameUrl": reverse("track_snapshot", args=[track.pk, "frame"]) if track.snapshot_frame else "",
         "segmentationPoints": polygon,
         "maskSource": mask_source,
+        "engineeringInsight": track_engineering_insight(track),
     }
 
 
@@ -257,6 +264,7 @@ def _analysis(analysis, include_tracks=False):
         "isContinuous": analysis.is_continuous,
         "stopRequested": analysis.stop_requested,
         "error": analysis.error_message,
+        "engineeringRemarks": analysis.engineering_remarks,
         "model": analysis.model_session.model_name if analysis.model_session else None,
         "timeline": analysis.timeline_markers or [],
         "media": {
@@ -270,6 +278,8 @@ def _analysis(analysis, include_tracks=False):
     }
     if include_tracks:
         tracks = list(analysis.tracks.all())
+        from .engineering_report import engineering_summary
+        item["engineering"] = engineering_summary(analysis, tracks)
         duration = _number(analysis.duration_seconds)
         fps = _number(analysis.fps)
         if duration <= 0 and fps > 0 and analysis.frame_count:
@@ -289,6 +299,43 @@ def _analysis(analysis, include_tracks=False):
         ]
         item["tracks"] = [_track(track) for track in tracks]
     return item
+
+
+@api_staff_required
+@require_GET
+def notifications_api(request):
+    notifications = []
+    critical = VideoPotholeTrack.objects.filter(
+        analysis__status=VideoVisualizerStatus.COMPLETE,
+        review_status=VideoTrackReviewStatus.UNRESOLVED,
+        severity="critical",
+    ).count()
+    if critical:
+        notifications.append({
+            "id": "critical-review", "level": "warning",
+            "message": f"{critical} critical defect candidate(s) need review.",
+            "href": "/app/detections",
+        })
+    failures = VideoVisualizerAnalysis.objects.filter(status=VideoVisualizerStatus.FAILED).order_by("-finished_at", "-pk")[:5]
+    for analysis in failures:
+        query = urlencode({"analysis": analysis.pk, **({"report": analysis.report_id} if analysis.report_id else {})})
+        notifications.append({
+            "id": f"analysis-failed-{analysis.pk}", "level": "error",
+            "message": f"Video analysis {analysis.pk} failed. Review the error and retry if appropriate.",
+            "href": f"/app/analyzer?{query}",
+        })
+    completed = VideoVisualizerAnalysis.objects.filter(
+        status=VideoVisualizerStatus.COMPLETE,
+        finished_at__gte=timezone.now() - timedelta(hours=24),
+    ).order_by("-finished_at", "-pk")[:5]
+    for analysis in completed:
+        query = urlencode({"analysis": analysis.pk, **({"report": analysis.report_id} if analysis.report_id else {})})
+        notifications.append({
+            "id": f"analysis-complete-{analysis.pk}", "level": "success",
+            "message": f"Video analysis {analysis.pk} completed and is ready for review.",
+            "href": f"/app/analyzer?{query}",
+        })
+    return JsonResponse({"notifications": notifications})
 
 
 @api_staff_required
@@ -492,7 +539,7 @@ def analyzer_api(request):
             analyses[0],
         )
         selected = (
-            VideoVisualizerAnalysis.objects.select_related("model_session")
+            VideoVisualizerAnalysis.objects.select_related("model_session", "report")
             .prefetch_related("tracks")
             .filter(pk=default_analysis.pk, report=report)
             .first()
@@ -773,7 +820,7 @@ ANALYZER_ACTIONS = {
     "create_report",
     "stop_continuous_analysis", "cancel_analysis", "retry_analysis", "restart_analysis", "remove_analysis",
     "reanalyze_with_sensitivity", "reanalyze_with_estimated_masks", "upload_video",
-    "set_ground_truth", "review_track", "merge_tracks", "remove_track", "add_track_to_dataset",
+    "set_ground_truth", "review_track", "merge_tracks", "remove_track", "add_track_to_dataset", "save_engineering_remarks",
 }
 DATASET_ACTIONS = {
     "upload_images", "save_annotations", "move_source_group", "review_image", "archive_image",

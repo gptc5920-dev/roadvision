@@ -2213,6 +2213,17 @@ def video_visualizer(request):
 
     if request.method == "POST":
         action = request.POST.get("action", "")
+        if action == "save_engineering_remarks":
+            remarks = request.POST.get("engineering_remarks", "").strip()
+            if len(remarks) > 4000:
+                return JsonResponse({"error": "Correct the engineering review.", "fields": {"engineering_remarks": ["Use at most 4000 characters."]}}, status=400)
+            with transaction.atomic():
+                analysis = get_object_or_404(VideoVisualizerAnalysis.objects.select_for_update(), pk=request.POST.get("analysis_id"))
+                analysis.engineering_remarks = remarks
+                analysis.save(update_fields=["engineering_remarks"])
+                audit_dataset(request.user, "engineering-review", f"Updated engineering remarks for analysis {analysis.pk}.")
+            messages.success(request, "Engineering review saved.")
+            return redirect(f"{request.path}?analysis={analysis.pk}")
         if action == "stop_continuous_analysis":
             analysis = get_object_or_404(VideoVisualizerAnalysis, pk=request.POST.get("analysis_id"))
             if request_continuous_analysis_stop(analysis):
@@ -2858,6 +2869,9 @@ def stored_media(request, media_path):
 @staff_required
 def video_visualizer_report(request, analysis_id):
     analysis = get_object_or_404(VideoVisualizerAnalysis.objects.select_related("model_session", "report").prefetch_related("tracks"), pk=analysis_id)
+    from .engineering_report import engineering_summary, track_engineering_insight
+    tracks = list(analysis.tracks.all())
+    engineering = engineering_summary(analysis, tracks)
     response = HttpResponse(content_type="text/csv")
     response["Content-Disposition"] = f'attachment; filename="roadvision-video-inspection-{analysis.pk}.csv"'
     writer = csv.writer(response)
@@ -2869,6 +2883,14 @@ def video_visualizer_report(request, analysis_id):
     if analysis.report_id:
         writer.writerow(["Report ID", analysis.report_id])
         writer.writerow(["Report city", analysis.report.city])
+        writer.writerow(["Reported latitude", analysis.report.lat])
+        writer.writerow(["Reported longitude", analysis.report.lng])
+        writer.writerow(["Reported severity", analysis.report.severity])
+        writer.writerow(["Report status", analysis.report.status])
+        report_notes = analysis.report.notes
+        if report_notes.lstrip().startswith(("=", "+", "-", "@")):
+            report_notes = "'" + report_notes
+        writer.writerow(["Report notes", report_notes])
     writer.writerow(["Model task", analysis.model_session.model_task if analysis.model_session else ""])
     writer.writerow(["Model file", analysis.model_session.model_file if analysis.model_session else ""])
     writer.writerow(["Model SHA-256", analysis.model_session.model_sha256 if analysis.model_session else ""])
@@ -2878,6 +2900,23 @@ def video_visualizer_report(request, analysis_id):
     writer.writerow(["Local mask mAP50", analysis.model_session.local_map50 if analysis.model_session else ""])
     writer.writerow(["Local mask mAP50-95", analysis.model_session.local_map5095 if analysis.model_session else ""])
     writer.writerow(["Measurement notice", "Visual screening only unless a track is marked camera-calibrated or field-measured."])
+    writer.writerow(["Analysis status", "Complete" if engineering["isFinal"] else "Preliminary - analysis is not complete"])
+    writer.writerow(["Confirmed potholes", engineering["confirmed"]])
+    writer.writerow(["Unresolved potholes", engineering["unresolved"]])
+    writer.writerow(["Rejected potholes", engineering["rejected"]])
+    writer.writerow(["Confirmed critical potholes", engineering["criticalConfirmed"]])
+    writer.writerow(["Confirmed potholes with usable area", engineering["confirmedWithArea"]])
+    writer.writerow(["Confirmed potholes without usable area", engineering["confirmedWithoutArea"]])
+    writer.writerow(["Confirmed combined area sqm", engineering["confirmedAreaSqm"] if engineering["confirmedAreaSqm"] is not None else "Unavailable"])
+    writer.writerow(["Confirmed field area sqm", engineering["fieldAreaSqm"] if engineering["fieldAreaSqm"] is not None else "Unavailable"])
+    writer.writerow(["Confirmed camera-calibrated area sqm", engineering["cameraAreaSqm"] if engineering["cameraAreaSqm"] is not None else "Unavailable"])
+    writer.writerow(["Engineering use", "Screening results require engineering review and field verification before design or quantities are finalized."])
+    for priority in engineering["priorities"]:
+        writer.writerow(["Engineering review priority", priority])
+    writer.writerow(["Coverage method", "Maximum segmentation-mask or detection-box area divided by frame area; image coverage is affected by camera perspective."])
+    writer.writerow(["Severity method", "Initial severity is based on image coverage and may be changed during review; it is not a structural condition rating."])
+    writer.writerow(["Area method", "With segmentation and a supplied camera scale, mask pixel area is multiplied by the square of meters per pixel. A field-entered depth does not establish area provenance."])
+    writer.writerow(["Depth method", "Depth is available only when entered from a field measurement."])
     if analysis.model_session and analysis.model_session.model_task == "detect":
         writer.writerow([
             "Detection-mode mask policy",
@@ -2899,7 +2938,10 @@ def video_visualizer_report(request, analysis_id):
     writer.writerow(["Raw tracks", analysis.raw_track_count])
     writer.writerow(["Short tracks discarded", analysis.discarded_short_tracks])
     writer.writerow(["Duplicate fragments merged", analysis.duplicate_tracks_merged])
-    writer.writerow(["Engineer remarks", ""])
+    remarks = analysis.engineering_remarks
+    if remarks.lstrip().startswith(("=", "+", "-", "@")):
+        remarks = "'" + remarks
+    writer.writerow(["Engineer remarks", remarks])
     writer.writerow([])
     writer.writerow([
         "Track ID",
@@ -2920,11 +2962,19 @@ def video_visualizer_report(request, analysis_id):
         "Estimated width m",
         "Estimated surface sqm",
         "Measured depth mm",
+        "Field length m",
+        "Field width m",
+        "Field area sqm",
         "Snapshot crop",
         "Snapshot frame",
         "Remarks",
+        "Maximum image coverage percent",
+        "Coverage method",
+        "Area method",
+        "Depth method",
     ])
-    for track in analysis.tracks.all():
+    for track in tracks:
+        insight = track_engineering_insight(track)
         writer.writerow([
             f"P{track.track_id}",
             track.label,
@@ -2935,18 +2985,25 @@ def video_visualizer_report(request, analysis_id):
             track.lowest_confidence,
             track.appearance_count,
             track.severity,
-            track.latitude or "",
-            track.longitude or "",
+            track.latitude if track.latitude is not None else "",
+            track.longitude if track.longitude is not None else "",
             track.road_section,
             track.review_status,
             track.get_measurement_basis_display(),
-            track.estimated_length_m or "unavailable without calibration",
-            track.estimated_width_m or "unavailable without calibration",
-            track.estimated_surface_area_sqm or "unavailable without calibration",
-            track.measured_depth_mm or "",
+            track.estimated_length_m if track.estimated_length_m is not None else "unavailable",
+            track.estimated_width_m if track.estimated_width_m is not None else "unavailable",
+            track.estimated_surface_area_sqm if track.estimated_surface_area_sqm is not None else "unavailable",
+            track.measured_depth_mm if track.measured_depth_mm is not None else "",
+            track.field_length_m if track.field_length_m is not None else "",
+            track.field_width_m if track.field_width_m is not None else "",
+            track.field_area_sqm if track.field_area_sqm is not None else "",
             track.snapshot_crop.url if track.snapshot_crop else "",
             track.snapshot_frame.url if track.snapshot_frame else "",
             track.remarks,
+            insight["coveragePercent"],
+            insight["coverageMethod"],
+            insight["areaMethod"],
+            insight["depthMethod"],
         ])
     return response
 

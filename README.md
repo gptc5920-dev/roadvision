@@ -67,6 +67,20 @@ The ignored `.env` contains the local database-scoped `roadsense_app` credential
 
 Administrators manage the active model, thresholds, tracker, device, overlays, and retry policy in **Settings**. **Video Analyzer** contains only survey upload/source fields and per-survey road, GPS, and calibration metadata.
 
+## Road-defect survey workflow
+
+Create or select a road report, attach survey footage in Video Analyzer, and review
+each detected defect in Defect Inventory. An engineer can confirm or reject a
+candidate, update its severity and location, and record field-measured length,
+width, area, and depth. Field area is entered explicitly; it is not calculated
+from a rectangular approximation. Apply migrations before using these fields.
+
+The analyzer's engineering screening report and CSV separate report context,
+unresolved candidates, reviewed findings, field-measured area, and
+camera-calibrated estimates. When both a field area and a camera estimate exist
+for a defect, the total uses the field area once. Missing measurements remain
+unavailable; findings and quantities require engineering and field verification.
+
 ## Fleet camera intake
 
 Administrators register vehicle cameras in **Fleet Cams** with a stable device ID, road section, and optional RTSP/HTTP/HTTPS stream URL. An online camera can send footage to **Video Analyzer** in either of two ways:
@@ -75,6 +89,12 @@ Administrators register vehicle cameras in **Fleet Cams** with a stable device I
 - **Live camera capture** opens the phone, tablet, or laptop camera, records a clip of up to 45 seconds, and uploads it as a fleet dashcam analysis.
 
 Browser capture requires camera permission and HTTPS (localhost is also accepted by modern browsers). Trusted private-network camera feeds require `ALLOW_PRIVATE_STREAMS=true`; leave it disabled when private RTSP/HTTP sources are not needed. Camera credentials must not be embedded in saved stream URLs.
+
+In Video Analyzer, **Live camera detection** also works with browser-recognized
+USB dashcams and laptop or phone cameras. It sends individual frames to the
+configured detector and shows the analyzed frame with detections alongside the
+live preview. This browser preview does not save a survey or create a report;
+use a report-linked network stream or recorded clip to retain survey findings.
 
 Fleet registration and the Analyzer source selector support Stream URL, dashcam,
 laptop camera, and mobile camera sources. Browser capture previews the selected
@@ -166,8 +186,9 @@ For reproducible speed checks on representative footage, run:
 `python manage.py benchmark_pothole_model C:\path\survey.mp4 --session-id ID --frames 20 --sizes 512,640,768 --device auto`
 
 The operational default is 512-pixel input. `device=auto` selects CUDA when
-available; CPU analysis automatically processes at least every third source
-frame. Each completed analysis records inference FPS, source-frame throughput,
+available; real-time CPU analysis processes at least every third source frame.
+Accurate mode honors the configured frame skip, including processing every frame
+when it is set to 1, at the cost of longer processing time. Each completed analysis records inference FPS, source-frame throughput,
 real-time factor, and the effective frame skip so speed figures are not confused.
 
 ## Job lifecycle

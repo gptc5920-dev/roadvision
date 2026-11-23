@@ -113,3 +113,21 @@ class ReportManagementTests(TestCase):
     def test_pagination_rejects_invalid_bounds(self):
         for params in [{"limit": 0}, {"limit": 101}, {"offset": -1}, {"offset": "invalid"}, {"offset": "9" * 50}]:
             self.assertEqual(self.client.get(self.records_url, params).status_code, 400)
+
+    def test_engineering_review_can_be_edited_and_exported_for_each_analysis(self):
+        url = "/api/actions/analyzer/"
+        payload = {"action": "save_engineering_remarks", "analysis_id": self.analysis.pk,
+                   "report_id": self.report.pk, "engineering_remarks": "Inspect drainage on site."}
+        self.assertEqual(self.client.post(url, payload).status_code, 200)
+        self.analysis.refresh_from_db()
+        self.assertEqual(self.analysis.engineering_remarks, "Inspect drainage on site.")
+        data = self.client.get(f"/api/analyzer/?analysis={self.analysis.pk}").json()
+        self.assertEqual(data["selected"]["engineeringRemarks"], "Inspect drainage on site.")
+        export = self.client.get(f"/_authenticated/admin/video-visualizer/{self.analysis.pk}/report/")
+        self.assertContains(export, "Engineer remarks,Inspect drainage on site.")
+        self.assertTrue(DatasetAuditLog.objects.filter(action="engineering-review", created_by=self.user).exists())
+        self.assertEqual(self.client.post(url, payload | {"engineering_remarks": "x" * 4001}).status_code, 400)
+        self.assertEqual(self.client.post(url, payload | {"report_id": self.report.pk + 999}).status_code, 404)
+        self.assertEqual(self.client.post(url, payload | {"engineering_remarks": "=1+1"}).status_code, 200)
+        export = self.client.get(f"/_authenticated/admin/video-visualizer/{self.analysis.pk}/report/")
+        self.assertContains(export, "Engineer remarks,'=1+1")

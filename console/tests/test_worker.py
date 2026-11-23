@@ -29,8 +29,8 @@ class WorkerLeaseTests(TestCase):
         import torch
         from ultralytics.engine.results import Results
 
-        for task in ["segment", "detect"]:
-            with self.subTest(task=task), tempfile.TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
+        for task, frame_skip in [("segment", 1), ("detect", 3)]:
+            with self.subTest(task=task, frame_skip=frame_skip), tempfile.TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
                 frame = np.full((160, 240, 3), 190, dtype=np.uint8)
                 cv2.ellipse(frame, (120, 90), (55, 25), 0, 0, 360, (35, 35, 35), -1)
                 source = Path(root) / "road.avi"
@@ -47,7 +47,7 @@ class WorkerLeaseTests(TestCase):
                 )
                 analysis = VideoVisualizerAnalysis.objects.create(
                     original_filename="road.avi", file_hash="a" * 64, file_type="avi",
-                    model_session=session, device="cpu", tracker="iou", calibration_m_per_pixel=.01,
+                    model_session=session, device="cpu", tracker="iou", frame_skip=frame_skip, calibration_m_per_pixel=.01,
                 )
                 analysis.video.save("road.avi", ContentFile(source.read_bytes()))
                 empty = Results(frame, path=str(source), names={0: "pothole"}, boxes=torch.empty((0, 6)))
@@ -59,8 +59,8 @@ class WorkerLeaseTests(TestCase):
                     frame, path=str(source), names={0: "pothole"},
                     boxes=torch.tensor([[55, 50, 185, 130, .9, 0]]), masks=torch.from_numpy(native_masks) if native_masks is not None else None,
                 )
-                model = Mock(task=task, names={0: "pothole"})
-                model.predict.side_effect = [[empty], [positive], [positive]]
+                model = Mock(task=task, names={0: "pothole", 1: "unrelated", 2: "road damage"})
+                model.predict.side_effect = [[empty]] + [[positive]] * 8
                 def transcode(path):
                     output = str(path) + ".browser.mp4"
                     shutil.copyfile(path, output)
@@ -86,7 +86,9 @@ class WorkerLeaseTests(TestCase):
                             Path(path).unlink()
                 analysis.refresh_from_db()
                 self.assertEqual(analysis.status, VideoVisualizerStatus.COMPLETE)
-                self.assertEqual(analysis.frames_processed, 3)
+                self.assertEqual(analysis.effective_frame_skip, frame_skip)
+                self.assertEqual(analysis.frames_processed, 9 if frame_skip == 1 else 3)
+                self.assertEqual(model.predict.call_args.kwargs["classes"], [0, 2])
                 track = analysis.tracks.get()
                 self.assertGreaterEqual(len(track.best_segmentation_points), 3)
                 with gzip.open(analysis.frame_detections_artifact.path, "rt") as recorded:

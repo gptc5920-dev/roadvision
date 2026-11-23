@@ -106,7 +106,7 @@ def detect_live_frame(frame_bytes, configuration, confidence_threshold):
                 source=image,
                 conf=confidence_threshold / 100,
                 iou=configuration.iou_threshold / 100,
-                imgsz=max(320, min(int(configuration.input_resolution or 640), 640)),
+                imgsz=max(160, min(int(configuration.input_resolution or 640), 2048)),
                 device=device,
                 half=bool(configuration.half_precision and device != "cpu"),
                 max_det=configuration.max_detections,

@@ -419,6 +419,12 @@ class Command(BaseCommand):
         detection_mode = model.task == "detect" and settings.ALLOW_DETECTION_MODE
         if model.task != "segment" and not detection_mode:
             raise CommandError("This model task is not enabled for video analysis.")
+        allowed_labels = {"pothole"}
+        if analysis.include_road_damage:
+            allowed_labels.add("road_damage")
+        supported_class_ids = [int(class_id) for class_id, name in model.names.items() if normalized_label(name) in allowed_labels]
+        if not supported_class_ids:
+            raise CommandError("The active model has no supported road-damage classes.")
         if analysis.video:
             try:
                 source = analysis.video.path
@@ -496,7 +502,7 @@ class Command(BaseCommand):
         effective_device = str(analysis.device or "auto").lower()
         if effective_device == "auto":
             effective_device = "0" if torch.cuda.is_available() else "cpu"
-        if effective_device == "cpu":
+        if effective_device == "cpu" and analysis.mode == "real-time":
             frame_skip = max(frame_skip, 3)
         analysis.device = effective_device
         analysis.effective_frame_skip = frame_skip
@@ -549,6 +555,7 @@ class Command(BaseCommand):
                     "device": effective_device,
                     "half": analysis.half_precision and effective_device != "cpu",
                     "max_det": analysis.max_detections,
+                    "classes": supported_class_ids,
                     "verbose": False,
                 }
                 use_ultralytics_tracker = analysis.tracker in {"bytetrack.yaml", "botsort.yaml"}
@@ -571,9 +578,6 @@ class Command(BaseCommand):
                     mask_polygons = results.masks.xy if results.masks is not None else []
                     for index, (raw_box, confidence, tracked_id, class_id) in enumerate(zip(xyxy, confidences, tracked_ids, class_ids)):
                         class_name = normalized_label(results.names.get(class_id, class_id))
-                        allowed_labels = {"pothole"}
-                        if analysis.include_road_damage:
-                            allowed_labels.add("road_damage")
                         if class_name not in allowed_labels:
                             continue
                         x1, y1, x2, y2 = [int(round(value)) for value in raw_box]

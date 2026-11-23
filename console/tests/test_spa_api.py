@@ -413,6 +413,92 @@ class ReactSpaApiTests(TestCase):
         self.assertNotIn("frameDetections", response.json()["selected"])
         frame_loader.assert_not_called()
 
+    def test_engineering_summary_and_csv_include_only_confirmed_measured_potholes(self):
+        import csv
+        from io import StringIO
+
+        self.client.force_login(self.user)
+        analysis = VideoVisualizerAnalysis.objects.create(
+            original_filename="inspection.mp4", file_hash="c" * 64, file_type="mp4",
+            status=VideoVisualizerStatus.COMPLETE,
+        )
+        for track_id, label, status, basis, area, severity in [
+            (1, "Pothole", "confirmed", "calibrated", 1.25, "critical"),
+            (2, "Pothole", "confirmed", "visual-estimate", 9, "low"),
+            (3, "Pothole", "unresolved", "field-measured", 5, "high"),
+            (4, "Pothole", "rejected", "field-measured", 7, "low"),
+            (5, "road damage", "confirmed", "field-measured", 10, "critical"),
+            (6, "Pothole", "confirmed", "field-measured", 12, "low"),
+        ]:
+            VideoPotholeTrack.objects.create(
+                analysis=analysis, track_id=track_id, label=label, review_status=status,
+                measurement_basis=basis, estimated_surface_area_sqm=area, severity=severity,
+            )
+        summary = self.client.get(f"/api/analyzer/?analysis={analysis.pk}").json()["selected"]["engineering"]
+        self.assertEqual(summary, {
+            "isFinal": True, "confirmed": 3, "unresolved": 1, "rejected": 1,
+            "criticalConfirmed": 1, "confirmedWithArea": 1,
+            "confirmedWithoutArea": 2, "confirmedAreaSqm": 1.25, "reportContext": None,
+            "fieldAreaSqm": None, "cameraAreaSqm": 1.25,
+            "priorities": ["Review 1 unresolved pothole candidate(s).", "Verify the 1 confirmed critical finding(s) on site.", "Measure the 2 confirmed defect(s) without a usable area before estimating repair quantities."],
+        })
+        response = self.client.get(f"/_authenticated/admin/video-visualizer/{analysis.pk}/report/")
+        self.assertEqual(response.status_code, 200)
+        rows = list(csv.reader(StringIO(response.content.decode())))
+        self.assertIn(["Confirmed camera-calibrated area sqm", "1.25"], rows)
+        self.assertIn(["Confirmed potholes without usable area", "2"], rows)
+        insight = self.client.get(f"/api/analyzer/?analysis={analysis.pk}").json()["selected"]["tracks"][-1]["engineeringInsight"]
+        self.assertIn("do not establish", insight["areaMethod"])
+        self.assertEqual(insight["depthMethod"], "Depth is not determined from video.")
+
+    def test_field_measurements_are_saved_and_used_in_engineering_report(self):
+        self.client.force_login(self.user)
+        analysis = VideoVisualizerAnalysis.objects.create(
+            original_filename="field.mp4", file_hash="e" * 64, file_type="mp4",
+            status=VideoVisualizerStatus.COMPLETE,
+        )
+        track = VideoPotholeTrack.objects.create(
+            analysis=analysis, track_id=1, measurement_basis="calibrated", estimated_surface_area_sqm=2,
+        )
+        payload = {
+            "action": "review_track", "track_id": track.pk, "review_status": "confirmed",
+            "severity": "high", "field_length_m": "1.20", "field_width_m": "0.80",
+            "field_area_sqm": "0.700", "measured_depth_mm": "45",
+        }
+        self.assertEqual(self.client.post("/api/actions/modules/detections/", payload).status_code, 200)
+        selected = self.client.get(f"/api/analyzer/?analysis={analysis.pk}").json()["selected"]
+        self.assertEqual(selected["engineering"]["fieldAreaSqm"], 0.7)
+        self.assertEqual(selected["engineering"]["confirmedAreaSqm"], 0.7)
+        self.assertIsNone(selected["engineering"]["cameraAreaSqm"])
+        self.assertEqual(selected["tracks"][0]["fieldLengthM"], 1.2)
+        self.assertEqual(selected["tracks"][0]["fieldAreaSqm"], 0.7)
+        self.assertIn("field measurement", selected["tracks"][0]["engineeringInsight"]["areaMethod"])
+        payload.pop("field_area_sqm")
+        self.assertEqual(self.client.post("/api/actions/modules/detections/", payload).status_code, 200)
+        track.refresh_from_db()
+        self.assertEqual(float(track.field_area_sqm), 0.7)
+        self.assertEqual(self.client.post("/api/actions/modules/detections/", payload | {"field_area_sqm": "-1"}).status_code, 400)
+
+    def test_engineering_summary_uses_the_linked_report_context(self):
+        self.client.force_login(self.user)
+        report = PotholeReport.objects.create(
+            lat=14.5, lng=120.9, severity=Severity.HIGH, status=ReportStatus.OPEN,
+            detected_at=timezone.now(), city="Manila", device_id="CAM-1", notes="Near junction",
+        )
+        analysis = VideoVisualizerAnalysis.objects.create(
+            report=report, original_filename="survey.mp4", file_hash="d" * 64, file_type="mp4",
+            status=VideoVisualizerStatus.COMPLETE,
+        )
+        VideoPotholeTrack.objects.create(analysis=analysis, track_id=1, review_status="confirmed", severity="low")
+        data = self.client.get(f"/api/analyzer/?report={report.pk}").json()["selected"]["engineering"]
+        self.assertEqual(data["reportContext"]["reportedSeverity"], "high")
+        self.assertEqual(data["reportContext"]["notes"], "Near junction")
+        self.assertEqual(data["confirmed"], 1)
+        self.assertEqual(data["criticalConfirmed"], 0)
+        response = self.client.get(f"/_authenticated/admin/video-visualizer/{analysis.pk}/report/")
+        self.assertContains(response, "Reported severity,high")
+        self.assertContains(response, "Report notes,Near junction")
+
     def test_overview_query_count_stays_bounded(self):
         self.client.force_login(self.user)
         self.client.get("/api/overview/")

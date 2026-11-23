@@ -248,6 +248,9 @@ class TrackReviewForm(forms.Form):
         decimal_places=1,
         required=False,
     )
+    field_length_m = forms.DecimalField(min_value=0, max_digits=8, decimal_places=2, required=False)
+    field_width_m = forms.DecimalField(min_value=0, max_digits=8, decimal_places=2, required=False)
+    field_area_sqm = forms.DecimalField(min_value=0, max_digits=9, decimal_places=3, required=False)
     latitude = forms.DecimalField(
         min_value=-90,
         max_value=90,
@@ -269,9 +272,12 @@ class TrackReviewForm(forms.Form):
         track.road_section = self.cleaned_data.get("road_section", "").strip()
         track.remarks = self.cleaned_data.get("remarks", "").strip()
         track.measured_depth_mm = self.cleaned_data.get("measured_depth_mm")
+        for name in ("field_length_m", "field_width_m", "field_area_sqm"):
+            if name in self.data:
+                setattr(track, name, self.cleaned_data[name])
         track.latitude = self.cleaned_data.get("latitude")
         track.longitude = self.cleaned_data.get("longitude")
-        if track.measured_depth_mm is not None:
+        if any(value is not None for value in (track.measured_depth_mm, track.field_length_m, track.field_width_m, track.field_area_sqm)):
             track.measurement_basis = VideoPotholeTrack.MeasurementBasis.FIELD_MEASURED
         elif track.measurement_basis == VideoPotholeTrack.MeasurementBasis.FIELD_MEASURED:
             track.measurement_basis = (
@@ -286,6 +292,9 @@ class TrackReviewForm(forms.Form):
                 "road_section",
                 "remarks",
                 "measured_depth_mm",
+                "field_length_m",
+                "field_width_m",
+                "field_area_sqm",
                 "measurement_basis",
                 "latitude",
                 "longitude",
