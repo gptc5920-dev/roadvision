@@ -712,6 +712,7 @@ def personnel_api(request):
                 "name": _profile_name(user),
                 "email": user.email or user.username,
                 "role": user_role(user) or AppRole.VIEWER,
+                "isSuperuser": user.is_superuser,
                 "active": user.is_active,
                 "joinedAt": _date(user.date_joined),
             }

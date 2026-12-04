@@ -3388,6 +3388,10 @@ def module_placeholder(request, module):
             if is_admin(request.user):
                 target = get_object_or_404(get_user_model(), pk=request.POST.get("user_id"))
                 role = request.POST.get("role")
+                if target.pk == request.user.pk:
+                    return JsonResponse({"error": "You cannot change your own role."}, status=403)
+                if target.is_superuser:
+                    return JsonResponse({"error": "Superuser access cannot be changed here."}, status=403)
                 if role in AppRole.values:
                     UserRole.objects.update_or_create(user=target, defaults={"role": role})
                     messages.success(request, f"{target.email or target.username} role updated.")

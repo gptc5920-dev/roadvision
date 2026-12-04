@@ -75,3 +75,35 @@ class PersonnelAccountTests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.assertFalse(get_user_model().objects.filter(username="blocked@example.com").exists())
+
+    def test_personnel_api_enforces_role_access_and_admin_actions(self):
+        engineer = get_user_model().objects.create_user(username="engineer", password="password")
+        viewer = get_user_model().objects.create_user(username="viewer", password="password")
+        UserRole.objects.update_or_create(user=engineer, defaults={"role": AppRole.ENGINEER})
+        UserRole.objects.update_or_create(user=viewer, defaults={"role": AppRole.VIEWER})
+        path = "/api/actions/modules/personnel/"
+        self.client.force_login(engineer)
+        self.assertEqual(self.client.get("/api/personnel/").status_code, 200)
+        self.assertEqual(self.client.post(path, {"action": "update_role", "user_id": viewer.pk, "role": AppRole.ADMIN}).status_code, 403)
+        self.assertEqual(self.client.post(path, {"action": "create_personnel_account"}).status_code, 403)
+        viewer.refresh_from_db()
+        self.assertEqual(viewer.console_role.role, AppRole.VIEWER)
+        self.client.force_login(viewer)
+        self.assertEqual(self.client.get("/api/personnel/").status_code, 403)
+        self.assertEqual(self.client.post(path, {"action": "update_role", "user_id": viewer.pk, "role": AppRole.ADMIN}).status_code, 403)
+
+    def test_admin_cannot_change_own_or_superuser_role(self):
+        superuser = get_user_model().objects.create_superuser(username="superuser", password="password")
+        path = "/api/actions/modules/personnel/"
+        for target in (self.admin, superuser):
+            response = self.client.post(path, {"action": "update_role", "user_id": target.pk, "role": AppRole.VIEWER})
+            self.assertEqual(response.status_code, 403)
+            target.refresh_from_db()
+            self.assertEqual(target.console_role.role, AppRole.ADMIN)
+
+    def test_admin_can_update_another_personnel_role(self):
+        person = get_user_model().objects.create_user(username="colleague", password="password")
+        response = self.client.post("/api/actions/modules/personnel/", {"action": "update_role", "user_id": person.pk, "role": AppRole.ENGINEER})
+        self.assertEqual(response.status_code, 200)
+        person.refresh_from_db()
+        self.assertEqual(person.console_role.role, AppRole.ENGINEER)
